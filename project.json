@@ -1,0 +1,227 @@
+{
+  "version": "1.0",
+  "source": {
+    "path": "screenshots/微信图片_20260618164247_15_27.png",
+    "width": 1170,
+    "height": 2532,
+    "hash": "sha256:47a05a01699c5024a773ba380cd05c7262e89d5811419bbdd9b7066875987369"
+  },
+  "meta": {
+    "designWidth": 1170,
+    "scale": 1,
+    "module": "common",
+    "notes": "",
+    "sourcePixelRatio": 1
+  },
+  "regions": [
+    {
+      "id": "region_bfa648c2",
+      "name": "common_icon_48c2",
+      "bounds": {
+        "x": 76,
+        "y": 1074,
+        "w": 229,
+        "h": 357
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": false,
+        "padding": 0,
+        "matting": "auto_corner",
+        "states": [
+          "normal"
+        ]
+      }
+    },
+    {
+      "id": "region_da41ebc8",
+      "name": "common_icon_ebc8",
+      "bounds": {
+        "x": 371,
+        "y": 1046,
+        "w": 152,
+        "h": 384
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": true,
+        "padding": 0,
+        "matting": "none",
+        "states": [
+          "normal"
+        ]
+      }
+    },
+    {
+      "id": "region_04542e5a",
+      "name": "common_icon_2e5a",
+      "bounds": {
+        "x": 575,
+        "y": 1084,
+        "w": 260,
+        "h": 308
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": true,
+        "padding": 0,
+        "matting": "none",
+        "states": [
+          "normal"
+        ]
+      }
+    },
+    {
+      "id": "region_9a620579",
+      "name": "common_icon_0579",
+      "bounds": {
+        "x": 859,
+        "y": 1070,
+        "w": 263,
+        "h": 343
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": true,
+        "padding": 0,
+        "matting": "none",
+        "states": [
+          "normal"
+        ]
+      }
+    },
+    {
+      "id": "region_3e969ac6",
+      "name": "common_icon_9ac6",
+      "bounds": {
+        "x": 35,
+        "y": 1455,
+        "w": 287,
+        "h": 312
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": true,
+        "padding": 0,
+        "matting": "none",
+        "states": [
+          "normal"
+        ]
+      }
+    },
+    {
+      "id": "region_1e55f8d8",
+      "name": "common_icon_f8d8",
+      "bounds": {
+        "x": 350,
+        "y": 1451,
+        "w": 232,
+        "h": 308
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": true,
+        "padding": 0,
+        "matting": "none",
+        "states": [
+          "normal"
+        ]
+      }
+    },
+    {
+      "id": "region_6c0ec1dd",
+      "name": "common_icon_c1dd",
+      "bounds": {
+        "x": 620,
+        "y": 1448,
+        "w": 204,
+        "h": 333
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": true,
+        "padding": 0,
+        "matting": "none",
+        "states": [
+          "normal"
+        ]
+      }
+    },
+    {
+      "id": "region_2f34be62",
+      "name": "common_icon_be62",
+      "bounds": {
+        "x": 883,
+        "y": 1451,
+        "w": 184,
+        "h": 315
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": true,
+        "padding": 0,
+        "matting": "none",
+        "states": [
+          "normal"
+        ]
+      }
+    },
+    {
+      "id": "region_ed43529a",
+      "name": "common_icon_529a",
+      "bounds": {
+        "x": 45,
+        "y": 1794,
+        "w": 284,
+        "h": 343
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": true,
+        "padding": 0,
+        "matting": "none",
+        "states": [
+          "normal"
+        ]
+      }
+    },
+    {
+      "id": "region_be7542de",
+      "name": "common_icon_42de",
+      "bounds": {
+        "x": 357,
+        "y": 1808,
+        "w": 201,
+        "h": 312
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": true,
+        "padding": 0,
+        "matting": "none",
+        "states": [
+          "normal"
+        ]
+      }
+    },
+    {
+      "id": "region_8261da62",
+      "name": "common_icon_da62",
+      "bounds": {
+        "x": 561,
+        "y": 1808,
+        "w": 260,
+        "h": 322
+      },
+      "tags": [],
+      "export": {
+        "trimAlpha": true,
+        "padding": 0,
+        "matting": "none",
+        "states": [
+          "normal"
+        ]
+      }
+    }
+  ]
+}
