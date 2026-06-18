@@ -49,8 +49,6 @@ def build_removal_mask(
     mask = np.zeros((height, width), dtype=np.uint8)
 
     for region in regions:
-        if region.suggested:
-            continue
         bounds = region.bounds.clamp(width, height)
         y1, y2 = bounds.y, bounds.y + bounds.h
         x1, x2 = bounds.x, bounds.x + bounds.w
@@ -97,8 +95,6 @@ def estimate_mask_warnings(
             "当前使用「icon 轮廓」蒙版，文字标签可能被保留；背景修复请改用「整块选区」蒙版。"
         )
     for region in regions:
-        if region.suggested:
-            continue
         area = region.bounds.w * region.bounds.h
         if area > 200_000:
             warnings.append(
