@@ -82,6 +82,8 @@ def cmd_export(args: argparse.Namespace) -> int:
     project_dir = Path(args.project)
     out_dir = Path(args.out) if args.out else project_dir / "output"
     project = Project.load(project_dir)
+    if args.no_beautify:
+        project.meta.ai_beautify = False
     summary = export_project(
         project,
         out_dir,
@@ -164,9 +166,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_p.add_argument(
         "--inpaint",
-        choices=["opencv", "lama"],
+        choices=["opencv", "lama", "hybrid"],
         default=None,
-        help="Inpaint algorithm for --repair-bg (default: opencv)",
+        help="Inpaint algorithm for --repair-bg (default: hybrid)",
+    )
+    export_p.add_argument(
+        "--no-beautify",
+        action="store_true",
+        help="Disable AI beautify pass on repaired background",
     )
     export_p.set_defaults(func=cmd_export)
 

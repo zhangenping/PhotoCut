@@ -1,23 +1,27 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtGui import QAction, QImage, QKeySequence
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QActionGroup, QImage, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
+    QLineEdit,
     QFileDialog,
-    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
+    QSplitter,
     QStatusBar,
     QToolBar,
-    QWidget,
 )
 from photocut.core.detector import (
     DetectionConfig,
@@ -65,23 +69,26 @@ class MainWindow(QMainWindow):
         self._undo_stack = UndoStack()
         self._undo_restoring = False
         self._syncing_selection = False
-
+        self._canvas_view_mode = "operation"
+        self._operation_qimage: QImage | None = None
+        self._repaired_bg_qimage: QImage | None = None
         self.canvas = ImageCanvas()
         self.panel = RegionPanel()
 
-        central = QWidget()
-        layout = QHBoxLayout(central)
-        layout.addWidget(self.canvas, stretch=4)
-        layout.addWidget(self.panel, stretch=1)
-        self.setCentralWidget(central)
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter.setChildrenCollapsible(False)
+        self.main_splitter.addWidget(self.canvas)
+        self.main_splitter.addWidget(self.panel)
+        self.main_splitter.setStretchFactor(0, 4)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setSizes([960, 320])
+        self.setCentralWidget(self.main_splitter)
 
         self._cursor_label = QLabel("x: -, y: -")
         status = QStatusBar()
         status.addWidget(self._cursor_label)
         status.addPermanentWidget(
-            QLabel(
-                "Shift+D 复制 | Ctrl+拖动移动不吸附 | Ctrl+Shift+方向键 对齐复制（覆盖目标格）"
-            )
+            QLabel("Ctrl+E 导出 | Delete 删除 | F2 重命名 | Ctrl+1 操作图 Ctrl+2 导出背景")
         )
         self.setStatusBar(status)
 
@@ -104,6 +111,7 @@ class MainWindow(QMainWindow):
 
         self.act_save.setShortcut(QKeySequence.StandardKey.Save)
         self.act_new.setShortcut(QKeySequence.StandardKey.New)
+        self.act_export.setShortcut(QKeySequence("Ctrl+E"))
 
         file_menu.addAction(self.act_new)
         file_menu.addAction(self.act_open)
@@ -126,6 +134,17 @@ class MainWindow(QMainWindow):
         self.act_redo.setEnabled(False)
         edit_menu.addAction(self.act_undo)
         edit_menu.addAction(self.act_redo)
+        edit_menu.addSeparator()
+
+        self.act_delete = QAction("删除选区(&D)", self)
+        self.act_delete.setShortcut(QKeySequence.StandardKey.Delete)
+        self.act_delete.setToolTip("删除当前选中的一个或多个区域")
+        edit_menu.addAction(self.act_delete)
+
+        self.act_rename = QAction("重命名(&N)", self)
+        self.act_rename.setShortcut(QKeySequence("F2"))
+        self.act_rename.setToolTip("编辑当前选中区域的名称")
+        edit_menu.addAction(self.act_rename)
         edit_menu.addSeparator()
 
         self.act_duplicate = QAction("复制选区", self)
@@ -170,11 +189,33 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.act_zoom_in)
         view_menu.addAction(self.act_zoom_out)
         view_menu.addAction(self.act_fit)
+        view_menu.addSeparator()
+
+        display_menu = view_menu.addMenu("画布显示")
+        self._view_display_group = QActionGroup(self)
+        self.act_view_operation = QAction("操作图（截屏原图）", self)
+        self.act_view_operation.setCheckable(True)
+        self.act_view_operation.setChecked(True)
+        self.act_view_operation.setToolTip("显示当前截屏原图，用于框选与编辑")
+        self.act_view_repaired_bg = QAction("导出主界面背景", self)
+        self.act_view_repaired_bg.setCheckable(True)
+        self.act_view_repaired_bg.setToolTip("显示已导出的主界面修复背景（需先导出）")
+        self._view_display_group.addAction(self.act_view_operation)
+        self._view_display_group.addAction(self.act_view_repaired_bg)
+        display_menu.addAction(self.act_view_operation)
+        display_menu.addAction(self.act_view_repaired_bg)
+        self.act_view_operation.setShortcut(QKeySequence("Ctrl+1"))
+        self.act_view_repaired_bg.setShortcut(QKeySequence("Ctrl+2"))
 
         tools_menu = self.menuBar().addMenu("工具(&T)")
         self.act_smart = QAction("样本智能分析", self)
         self.act_smart.setToolTip("先选中一个准确选区作为样本，再分析其余相似切图")
         tools_menu.addAction(self.act_smart)
+        self.act_beautify_bg = QAction("AI 美化主界面背景", self)
+        self.act_beautify_bg.setToolTip(
+            "按当前选区重新生成修复背景，并应用 AI 美化（无需重新导出全部 icon）"
+        )
+        tools_menu.addAction(self.act_beautify_bg)
 
         self.act_new.triggered.connect(self.new_project)
         self.act_open.triggered.connect(self.open_project_dialog)
@@ -185,11 +226,19 @@ class MainWindow(QMainWindow):
         self.act_quit.triggered.connect(self.close)
         self.act_undo.triggered.connect(self.undo)
         self.act_redo.triggered.connect(self.redo)
+        self.act_delete.triggered.connect(self._delete_selected_regions)
+        self.act_rename.triggered.connect(self._rename_selected_region)
+        self.addAction(self.act_delete)
+        self.addAction(self.act_rename)
+        self.addAction(self.act_export)
         self.act_smart.triggered.connect(lambda: self.run_smart_detect())
+        self.act_beautify_bg.triggered.connect(self.beautify_repaired_background)
         self.act_zoom_in.triggered.connect(self.canvas.zoom_in)
         self.act_zoom_out.triggered.connect(self.canvas.zoom_out)
         self.act_fit.triggered.connect(self.canvas.fit_in_view)
         self.act_draw.toggled.connect(self.canvas.set_draw_mode)
+        self.act_view_operation.triggered.connect(lambda: self._set_canvas_view_mode("operation"))
+        self.act_view_repaired_bg.triggered.connect(lambda: self._set_canvas_view_mode("repaired_bg"))
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("工具")
@@ -228,6 +277,26 @@ class MainWindow(QMainWindow):
             self.repair_mask_combo.addItem(label, value)
         self.repair_mask_combo.currentIndexChanged.connect(self._on_repair_mask_changed)
         toolbar.addWidget(self.repair_mask_combo)
+
+        self.inpaint_combo = QComboBox()
+        self.inpaint_combo.setToolTip(
+            "背景修复算法：混合=OpenCV+LaMa；LaMa 需 pip install simple-lama-inpainting"
+        )
+        for label, value in (
+            ("修复: 混合(推荐)", "hybrid"),
+            ("修复: OpenCV", "opencv"),
+            ("修复: LaMa", "lama"),
+        ):
+            self.inpaint_combo.addItem(label, value)
+        self.inpaint_combo.currentIndexChanged.connect(self._on_inpaint_method_changed)
+        toolbar.addWidget(self.inpaint_combo)
+
+        self.chk_ai_beautify = QCheckBox("AI 美化")
+        self.chk_ai_beautify.setToolTip(
+            "混合/LaMa：仅柔化接缝；OpenCV：色调统一+噪点匹配+可选 LaMa 精修"
+        )
+        self.chk_ai_beautify.stateChanged.connect(self._on_ai_beautify_toggled)
+        toolbar.addWidget(self.chk_ai_beautify)
 
         toolbar.addSeparator()
         toolbar.addAction(self.act_draw)
@@ -335,14 +404,46 @@ class MainWindow(QMainWindow):
         self.icon_size_combo.blockSignals(True)
         self.chk_repair_bg.blockSignals(True)
         self.repair_mask_combo.blockSignals(True)
+        self.inpaint_combo.blockSignals(True)
+        self.chk_ai_beautify.blockSignals(True)
         self.chk_repair_bg.setChecked(self._project.meta.repair_background)
         idx = self.repair_mask_combo.findData(self._project.meta.repair_mask_mode)
         self.repair_mask_combo.setCurrentIndex(max(0, idx))
+        inpaint_idx = self.inpaint_combo.findData(self._project.meta.inpaint_method)
+        self.inpaint_combo.setCurrentIndex(max(0, inpaint_idx))
+        self.chk_ai_beautify.setChecked(self._project.meta.ai_beautify)
         size_idx = self.icon_size_combo.findData(self._project.meta.icon_size_mode)
         self.icon_size_combo.setCurrentIndex(max(0, size_idx))
         self.icon_size_combo.blockSignals(False)
         self.chk_repair_bg.blockSignals(False)
         self.repair_mask_combo.blockSignals(False)
+        self.inpaint_combo.blockSignals(False)
+        self.chk_ai_beautify.blockSignals(False)
+
+    def _region_shortcuts_enabled(self) -> bool:
+        focus = QApplication.focusWidget()
+        if focus is None:
+            return True
+        if isinstance(focus, QLineEdit):
+            return False
+        if isinstance(focus, (QAbstractSpinBox, QComboBox)):
+            return False
+        return True
+
+    def _delete_selected_regions(self) -> None:
+        if not self._project or not self._region_shortcuts_enabled():
+            return
+        ids = self.canvas.selected_region_ids()
+        if not ids:
+            return
+        self._delete_region(ids[0])
+
+    def _rename_selected_region(self) -> None:
+        if not self._project or not self._region_shortcuts_enabled():
+            return
+        if not self.canvas.selected_region_ids():
+            return
+        self.panel.begin_rename()
 
     def undo(self) -> None:
         if not self._project or not self._undo_stack.can_undo():
@@ -545,6 +646,85 @@ class MainWindow(QMainWindow):
         self.panel.set_matting_preview_result(None, "选中区域后开启预览")
         self.panel.set_project_folder_enabled(True)
         self.act_open_folder.setEnabled(True)
+        self._operation_qimage = qimage.copy()
+        self._refresh_repaired_background_cache()
+        self._canvas_view_mode = "operation"
+        self.act_view_operation.setChecked(True)
+        self.act_view_repaired_bg.setChecked(False)
+
+    def _find_exported_background_path(self) -> Path | None:
+        if not self._project_dir:
+            return None
+        out_dir = self._project_dir / "output"
+        manifest_path = out_dir / "manifest.json"
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                manifest = {}
+            background = manifest.get("background")
+            if isinstance(background, dict) and background.get("file"):
+                path = out_dir / str(background["file"]).replace("\\", "/")
+                if path.is_file():
+                    return path
+        module = (self._project.meta.module if self._project else None) or "common"
+        fallback = out_dir / module / f"{module}_bg_repaired.png"
+        if fallback.is_file():
+            return fallback
+        return None
+
+    def _load_repaired_background_qimage(self) -> QImage | None:
+        path = self._find_exported_background_path()
+        if not path:
+            return None
+        try:
+            pil_image = load_image(path)
+            if pil_image.mode != "RGBA":
+                pil_image = pil_image.convert("RGBA")
+            return QImage(
+                pil_image.tobytes("raw", "RGBA"),
+                pil_image.size[0],
+                pil_image.size[1],
+                QImage.Format.Format_RGBA8888,
+            ).copy()
+        except (OSError, ValueError):
+            return None
+
+    def _refresh_repaired_background_cache(self) -> None:
+        self._repaired_bg_qimage = self._load_repaired_background_qimage()
+
+    def _set_canvas_view_mode(self, mode: str) -> None:
+        if mode not in ("operation", "repaired_bg"):
+            return
+        if mode == "repaired_bg":
+            self._refresh_repaired_background_cache()
+            if self._repaired_bg_qimage is None:
+                self.act_view_operation.setChecked(True)
+                self.act_view_repaired_bg.setChecked(False)
+                self.statusBar().showMessage(
+                    "尚未导出主界面背景，请先点击「文件 → 导出」",
+                    4000,
+                )
+                return
+            self.canvas.replace_base_image(self._repaired_bg_qimage)
+            self.canvas.set_region_borders_visible(False)
+            self.canvas.clear_matting_overlay()
+            self.canvas.configure_matting_edit(active=False, bounds=None, mask=None)
+            if self.act_draw.isChecked():
+                self.act_draw.setChecked(False)
+                self.canvas.set_draw_mode(False)
+        else:
+            self.canvas.set_region_borders_visible(True)
+            if self._operation_qimage is not None:
+                self.canvas.replace_base_image(self._operation_qimage)
+            if self.panel.is_matting_preview_active() and self.panel._current_id:
+                self._refresh_matting_preview()
+
+        self._canvas_view_mode = mode
+        self.act_view_operation.setChecked(mode == "operation")
+        self.act_view_repaired_bg.setChecked(mode == "repaired_bg")
+        label = "操作图（截屏原图）" if mode == "operation" else "导出主界面背景"
+        self.statusBar().showMessage(f"画布显示：{label}", 3000)
 
     def _on_matting_preview_toggled(self, enabled: bool) -> None:
         if not enabled:
@@ -762,6 +942,8 @@ class MainWindow(QMainWindow):
         edge_feather: int | None = None,
         force_auto: bool = False,
     ) -> None:
+        if self._canvas_view_mode != "operation":
+            return
         if not self._project or not self.panel._current_id or self._source_image is None:
             return
         region = self._project.get_region(self.panel._current_id)
@@ -938,6 +1120,104 @@ class MainWindow(QMainWindow):
             self._project.meta.repair_mask_mode = mode
             self._mark_dirty()
 
+    def _sync_repair_settings_from_toolbar(self) -> None:
+        """Export 前从工具栏同步修复选项，避免 UI 与 meta 不一致。"""
+        if not self._project:
+            return
+        self._project.meta.repair_background = self.chk_repair_bg.isChecked()
+        mode = self.repair_mask_combo.currentData()
+        if mode in ("bounds", "alpha"):
+            self._project.meta.repair_mask_mode = mode
+        method = self.inpaint_combo.currentData()
+        if method in ("opencv", "lama", "hybrid"):
+            self._project.meta.inpaint_method = method
+        self._project.meta.ai_beautify = self.chk_ai_beautify.isChecked()
+
+    def _on_inpaint_method_changed(self) -> None:
+        if not self._project:
+            return
+        method = self.inpaint_combo.currentData()
+        if method in ("opencv", "lama", "hybrid"):
+            self._push_undo_checkpoint()
+            self._project.meta.inpaint_method = method
+            self._mark_dirty()
+
+    def _on_ai_beautify_toggled(self) -> None:
+        if not self._project:
+            return
+        self._push_undo_checkpoint()
+        self._project.meta.ai_beautify = self.chk_ai_beautify.isChecked()
+        self._mark_dirty()
+
+    def _regenerate_repaired_background(self):
+        from photocut.core.inpaint import repair_project_background
+
+        if not self._project or self._source_image is None:
+            return None
+        return repair_project_background(self._project, self._source_image)
+
+    def _save_repaired_background_files(self, repaired, mask) -> Path:
+        assert self._project_dir is not None
+        out_dir = self._project_dir / "output"
+        module = self._project.meta.module or "common"
+        bg_dir = out_dir / module
+        bg_dir.mkdir(parents=True, exist_ok=True)
+        bg_path = bg_dir / f"{module}_bg_repaired.png"
+        mask_path = bg_dir / f"{module}_bg_removal_mask.png"
+        repaired.save(bg_path, format="PNG")
+        mask.save(mask_path, format="PNG")
+        return bg_path
+
+    def beautify_repaired_background(self) -> None:
+        if not self._project or not self._project_dir:
+            QMessageBox.information(self, "提示", "请先创建或打开工程。")
+            return
+        if not self._project.active_regions():
+            QMessageBox.information(self, "提示", "没有可修复的选区，请先框选入口。")
+            return
+        if not self._project.meta.repair_background:
+            self._project.meta.repair_background = True
+            self.chk_repair_bg.setChecked(True)
+
+        self._sync_repair_settings_from_toolbar()
+        self._project.meta.ai_beautify = True
+        self.chk_ai_beautify.setChecked(True)
+
+        self.statusBar().showMessage("正在 AI 美化主界面背景（LaMa 模式可能需数十秒）...")
+        try:
+            from PySide6.QtWidgets import QApplication
+
+            QApplication.processEvents()
+            result = self._regenerate_repaired_background()
+            if result is None:
+                return
+            repaired, mask = result
+            bg_path = self._save_repaired_background_files(repaired, mask)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "美化失败", str(exc))
+            return
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "美化失败",
+                f"{exc}\n\n若使用 LaMa，请先安装：pip install simple-lama-inpainting",
+            )
+            return
+
+        self._refresh_repaired_background_cache()
+        if self._canvas_view_mode == "repaired_bg" and self._repaired_bg_qimage is not None:
+            self.canvas.replace_base_image(self._repaired_bg_qimage)
+        QMessageBox.information(
+            self,
+            "美化完成",
+            f"已生成/更新主界面背景:\n{bg_path}\n\n"
+            f"算法: {self._project.meta.inpaint_method}"
+            f" · AI美化: {'开' if self._project.meta.ai_beautify else '关'}\n"
+            "按 Ctrl+2 可预览背景。",
+        )
+        self.statusBar().showMessage("主界面背景 AI 美化完成", 5000)
+        self._mark_dirty()
+
     def save_project(self) -> None:
         if not self._project or not self._project_dir:
             QMessageBox.information(self, "提示", "请先创建或打开工程。")
@@ -963,8 +1243,16 @@ class MainWindow(QMainWindow):
 
         self._persist_session_matting_masks()
 
+        self._sync_repair_settings_from_toolbar()
+
         out_dir = self._project_dir / "output"
-        self.statusBar().showMessage("正在导出（AI 去背可能需数秒）...")
+        repair_note = ""
+        if self._project.meta.repair_background:
+            repair_note = (
+                f" · 修复:{self._project.meta.inpaint_method}"
+                f" · AI美化:{'开' if self._project.meta.ai_beautify else '关'}"
+            )
+        self.statusBar().showMessage(f"正在导出（AI 去背可能需数秒）{repair_note}...")
         try:
             from PySide6.QtWidgets import QApplication
 
@@ -987,12 +1275,15 @@ class MainWindow(QMainWindow):
             + (
                 f"\n\n已生成修复背景:\n"
                 f"{out_dir / self._project.meta.module / (self._project.meta.module + '_bg_repaired.png')}"
+                f"\n算法: {self._project.meta.inpaint_method}"
+                f" · AI美化: {'开' if self._project.meta.ai_beautify else '关'}"
                 if self._project.meta.repair_background
                 else ""
             )
             + warning_text,
         )
         self.statusBar().showMessage("导出完成", 5000)
+        self._refresh_repaired_background_cache()
 
     def validate_assets(self) -> None:
         if not self._project_dir:

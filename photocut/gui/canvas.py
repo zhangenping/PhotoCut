@@ -120,6 +120,20 @@ class ImageCanvas(QGraphicsView):
         self._lasso_points: list[QPointF] = []
         self._lasso_lines: list[QGraphicsLineItem] = []
         self._mask_edit_checkpoint_sent = False
+        self._region_borders_visible = True
+
+    def set_region_borders_visible(self, visible: bool) -> None:
+        self._region_borders_visible = visible
+        for item in self._region_items.values():
+            item.setVisible(visible)
+
+    def replace_base_image(self, image: QImage) -> None:
+        if image.isNull():
+            return
+        if self._pixmap_item is None:
+            self.set_image(image)
+            return
+        self._pixmap_item.setPixmap(QPixmap.fromImage(image))
 
     @property
     def zoom_factor(self) -> float:
@@ -154,6 +168,7 @@ class ImageCanvas(QGraphicsView):
 
         for region in regions:
             item = RegionRectItem(region)
+            item.setVisible(self._region_borders_visible)
             self._scene.addItem(item)
             self._region_items[region.id] = item
 
@@ -919,4 +934,15 @@ class ImageCanvas(QGraphicsView):
         ):
             self._clear_lasso_preview()
             return
+        if not self._matting_edit_active:
+            if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+                parent = self.window()
+                if parent is not None and hasattr(parent, "_delete_selected_regions"):
+                    parent._delete_selected_regions()  # type: ignore[attr-defined]
+                    return
+            if event.key() == Qt.Key.Key_F2:
+                parent = self.window()
+                if parent is not None and hasattr(parent, "_rename_selected_region"):
+                    parent._rename_selected_region()  # type: ignore[attr-defined]
+                    return
         super().keyPressEvent(event)

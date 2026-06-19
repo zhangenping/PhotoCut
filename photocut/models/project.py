@@ -226,6 +226,11 @@ class ProjectMeta:
     repair_background: bool = False
     inpaint_method: str = "opencv"
     repair_mask_mode: str = "bounds"
+    repair_patch_mode: bool = True
+    repair_mask_erode: int = 1
+    repair_blend_feather: float = 5.0
+    ai_beautify: bool = True
+    beautify_strength: float = 0.65
     auto_detect_on_open: bool = True
     icon_size_mode: str = "auto"
 
@@ -239,6 +244,11 @@ class ProjectMeta:
             "repairBackground": self.repair_background,
             "inpaintMethod": self.inpaint_method,
             "repairMaskMode": self.repair_mask_mode,
+            "repairPatchMode": self.repair_patch_mode,
+            "repairMaskErode": self.repair_mask_erode,
+            "repairBlendFeather": self.repair_blend_feather,
+            "aiBeautify": self.ai_beautify,
+            "beautifyStrength": self.beautify_strength,
             "autoDetectOnOpen": self.auto_detect_on_open,
             "iconSizeMode": self.icon_size_mode,
         }
@@ -254,6 +264,11 @@ class ProjectMeta:
             repair_background=bool(data.get("repairBackground", False)),
             inpaint_method=str(data.get("inpaintMethod", "opencv")),
             repair_mask_mode=str(data.get("repairMaskMode", "bounds")),
+            repair_patch_mode=bool(data.get("repairPatchMode", True)),
+            repair_mask_erode=int(data.get("repairMaskErode", 1)),
+            repair_blend_feather=float(data.get("repairBlendFeather", 5.0)),
+            ai_beautify=bool(data.get("aiBeautify", True)),
+            beautify_strength=float(data.get("beautifyStrength", 0.65)),
             auto_detect_on_open=bool(data.get("autoDetectOnOpen", True)),
             icon_size_mode=str(data.get("iconSizeMode", "auto")),
         )

@@ -7,13 +7,15 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from photocut.core.bg_beautify import beautify_background, erode_mask_image, feather_mask
 from photocut.core.cropper import crop_region
+from photocut.core.lama_runtime import get_lama, resize_image, resize_mask
 from photocut.core.matting import apply_region_matting, is_auto_region
-from photocut.models.project import Project, Region
+from photocut.models.project import Bounds, Project, Region
 
 logger = logging.getLogger(__name__)
 
-InpaintMethod = Literal["opencv", "lama"]
+InpaintMethod = Literal["opencv", "lama", "hybrid"]
 RepairMaskMode = Literal["bounds", "alpha"]
 
 
@@ -44,6 +46,7 @@ def build_removal_mask(
     *,
     mask_mode: RepairMaskMode = "bounds",
     dilate: int = 3,
+    erode: int = 0,
 ) -> Image.Image:
     width, height = source_image.size
     mask = np.zeros((height, width), dtype=np.uint8)
@@ -73,7 +76,10 @@ def build_removal_mask(
         kernel = np.ones((dilate, dilate), np.uint8)
         mask = cv2.dilate(mask, kernel, iterations=1)
 
-    return Image.fromarray(mask, mode="L")
+    result = Image.fromarray(mask, mode="L")
+    if erode > 0:
+        result = erode_mask_image(result, erode)
+    return result
 
 
 def estimate_mask_warnings(
@@ -171,23 +177,163 @@ def _inpaint_opencv(image: Image.Image, mask: Image.Image) -> Image.Image:
 
 
 def _inpaint_lama(image: Image.Image, mask: Image.Image) -> Image.Image:
-    from simple_lama_inpainting import SimpleLama
+    target_size = image.size
+    w, h = target_size
+    max_dim = 1024
+    work_img = image
+    work_mask = mask
+    if max(w, h) > max_dim:
+        scale = max_dim / max(w, h)
+        sw, sh = max(1, int(w * scale)), max(1, int(h * scale))
+        work_img = image.resize((sw, sh), Image.Resampling.LANCZOS)
+        work_mask = mask.resize((sw, sh), Image.Resampling.NEAREST)
 
-    lama = SimpleLama()
-    result = lama(image.convert("RGB"), mask.convert("L"))
+    lama = get_lama()
+    result = lama(work_img.convert("RGB"), work_mask.convert("L"))
     if isinstance(result, Image.Image):
-        return result.convert("RGBA")
-    return Image.fromarray(np.array(result)).convert("RGBA")
+        out = result.convert("RGBA")
+    else:
+        out = Image.fromarray(np.array(result)).convert("RGBA")
+    return resize_image(out, target_size, resample=Image.Resampling.LANCZOS)
 
 
-def _blend_repair(base: Image.Image, repaired: Image.Image, mask: Image.Image) -> Image.Image:
+def _blend_repair(
+    base: Image.Image,
+    repaired: Image.Image,
+    mask: Image.Image,
+    *,
+    feather_sigma: float = 8.0,
+) -> Image.Image:
+    size = base.size
+    repaired = resize_image(repaired, size, resample=Image.Resampling.LANCZOS)
+    mask = resize_mask(mask, size)
     base_arr = np.array(base.convert("RGBA"), dtype=np.float32)
     rep_arr = np.array(repaired.convert("RGBA"), dtype=np.float32)
-    mask_arr = np.array(mask.convert("L"), dtype=np.float32)
-    feather = cv2.GaussianBlur(mask_arr, (0, 0), 2.5)
-    alpha = np.clip(feather / 255.0, 0.0, 1.0)[..., None]
+    alpha = feather_mask(mask, feather_sigma) / 255.0
+    alpha = np.clip(alpha, 0.0, 1.0)[..., None]
     out = base_arr * (1.0 - alpha) + rep_arr * alpha
     return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), mode="RGBA")
+
+
+def _expand_bounds(bounds: Bounds, pad: int, img_w: int, img_h: int) -> Bounds:
+    x1 = max(0, bounds.x - pad)
+    y1 = max(0, bounds.y - pad)
+    x2 = min(img_w, bounds.x + bounds.w + pad)
+    y2 = min(img_h, bounds.y + bounds.h + pad)
+    return Bounds(x1, y1, max(1, x2 - x1), max(1, y2 - y1))
+
+
+def _inpaint_core(
+    image: Image.Image,
+    mask: Image.Image,
+    method: InpaintMethod,
+) -> Image.Image:
+    if method == "lama":
+        try:
+            return _inpaint_lama(image, mask)
+        except Exception as exc:
+            logger.warning("LaMa inpaint failed, falling back to OpenCV: %s", exc)
+            return _inpaint_opencv(image, mask)
+    if method == "hybrid":
+        opencv_result = _inpaint_opencv(image, mask)
+        try:
+            lama_result = _inpaint_lama(image, mask)
+            return _blend_repair(opencv_result, lama_result, mask, feather_sigma=6.0)
+        except Exception as exc:
+            logger.warning("LaMa hybrid step failed, using OpenCV only: %s", exc)
+            return opencv_result
+    return _inpaint_opencv(image, mask)
+
+
+def _apply_patch_to_composite(
+    composite: np.ndarray,
+    patch_arr: np.ndarray,
+    patch_mask: Image.Image,
+    px: int,
+    py: int,
+    *,
+    feather_sigma: float,
+) -> None:
+    ph, pw = patch_arr.shape[:2]
+    alpha = feather_mask(patch_mask, feather_sigma) / 255.0
+    alpha = np.clip(alpha, 0.0, 1.0)[..., None]
+    if not np.any(alpha > 0.01):
+        return
+    existing = composite[py:py + ph, px:px + pw]
+    composite[py:py + ph, px:px + pw] = existing * (1.0 - alpha) + patch_arr * alpha
+
+
+def _inpaint_by_patches(
+    source_image: Image.Image,
+    regions: list[Region],
+    *,
+    method: InpaintMethod,
+    mask_mode: RepairMaskMode,
+    dilate: int,
+    erode: int,
+    feather_sigma: float,
+    patch_pad: int = 24,
+) -> tuple[Image.Image, Image.Image]:
+    width, height = source_image.size
+    base = source_image.convert("RGBA")
+    composite = np.array(base, dtype=np.float32)
+    full_mask = np.zeros((height, width), dtype=np.uint8)
+
+    for region in regions:
+        expanded = _expand_bounds(region.bounds, patch_pad, width, height)
+        patch_img = crop_region(base, expanded)
+        local_bounds = Bounds(
+            region.bounds.x - expanded.x,
+            region.bounds.y - expanded.y,
+            region.bounds.w,
+            region.bounds.h,
+        ).clamp(expanded.w, expanded.h)
+        local_region = Region.from_dict(region.to_dict())
+        local_region.bounds = local_bounds
+        patch_mask = build_removal_mask(
+            patch_img,
+            [local_region],
+            mask_mode=mask_mode,
+            dilate=dilate,
+            erode=erode,
+        )
+        if not np.any(np.array(patch_mask)):
+            continue
+
+        repaired_patch = _inpaint_core(patch_img, patch_mask, method)
+        merged_patch = _blend_repair(
+            patch_img,
+            repaired_patch,
+            patch_mask,
+            feather_sigma=feather_sigma,
+        )
+
+        px, py = expanded.x, expanded.y
+        ph, pw = expanded.h, expanded.w
+        merged_patch = resize_image(
+            merged_patch,
+            (pw, ph),
+            resample=Image.Resampling.LANCZOS,
+        )
+        patch_arr = np.array(merged_patch.convert("RGBA"), dtype=np.float32)
+        _apply_patch_to_composite(
+            composite,
+            patch_arr,
+            patch_mask,
+            px,
+            py,
+            feather_sigma=feather_sigma,
+        )
+
+        mask_arr = np.array(patch_mask.convert("L"), dtype=np.uint8)
+        full_mask[py:py + ph, px:px + pw] = np.maximum(
+            full_mask[py:py + ph, px:px + pw],
+            mask_arr,
+        )
+
+    return Image.fromarray(np.clip(composite, 0, 255).astype(np.uint8), mode="RGBA"), Image.fromarray(
+        full_mask, mode="L"
+    )
 
 
 def repair_background(
@@ -197,6 +343,11 @@ def repair_background(
     method: InpaintMethod = "opencv",
     mask_mode: RepairMaskMode = "bounds",
     dilate: int = 6,
+    erode: int = 2,
+    feather_sigma: float = 8.0,
+    patch_mode: bool = True,
+    ai_beautify: bool = False,
+    beautify_strength: float = 0.65,
 ) -> tuple[Image.Image, Image.Image]:
     """
     Remove exported regions from the full screenshot and inpaint the holes.
@@ -209,24 +360,42 @@ def repair_background(
     if not exportable:
         return source_image.convert("RGBA"), Image.new("L", source_image.size, 0)
 
-    mask = build_removal_mask(
-        source_image,
-        exportable,
-        mask_mode=mask_mode,
-        dilate=dilate,
-    )
-    base = source_image.convert("RGBA")
+    use_dilate = dilate if mask_mode == "bounds" else max(1, dilate // 2)
+    # LaMa / 混合需要整图上下文；分块仅用于 OpenCV 多选区
+    use_patch = patch_mode and method == "opencv" and len(exportable) > 1
 
-    if method == "lama":
-        try:
-            repaired_rgb = _inpaint_lama(base, mask)
-        except Exception as exc:
-            logger.warning("LaMa inpaint failed, falling back to OpenCV: %s", exc)
-            repaired_rgb = _inpaint_opencv(base, mask)
+    if use_patch:
+        merged, mask = _inpaint_by_patches(
+            source_image,
+            exportable,
+            method=method,
+            mask_mode=mask_mode,
+            dilate=use_dilate,
+            erode=erode,
+            feather_sigma=feather_sigma,
+        )
     else:
-        repaired_rgb = _inpaint_opencv(base, mask)
+        mask = build_removal_mask(
+            source_image,
+            exportable,
+            mask_mode=mask_mode,
+            dilate=use_dilate,
+            erode=erode,
+        )
+        base = source_image.convert("RGBA")
+        repaired_rgb = _inpaint_core(base, mask, method)
+        merged = _blend_repair(base, repaired_rgb, mask, feather_sigma=feather_sigma)
 
-    merged = _blend_repair(base, repaired_rgb, mask)
+    if ai_beautify:
+        light_beautify = method in ("lama", "hybrid")
+        merged = beautify_background(
+            merged,
+            mask,
+            strength=beautify_strength,
+            use_lama_refine=method == "opencv",
+            light_mode=light_beautify,
+        )
+
     return merged, mask
 
 
@@ -236,11 +405,12 @@ def repair_project_background(
     *,
     method: InpaintMethod | None = None,
     mask_mode: RepairMaskMode | None = None,
+    ai_beautify: bool | None = None,
 ) -> tuple[Image.Image, Image.Image]:
     use_method: InpaintMethod = "opencv"
-    if method in ("opencv", "lama"):
+    if method in ("opencv", "lama", "hybrid"):
         use_method = method
-    elif project.meta.inpaint_method in ("opencv", "lama"):
+    elif project.meta.inpaint_method in ("opencv", "lama", "hybrid"):
         use_method = project.meta.inpaint_method  # type: ignore[assignment]
 
     use_mask: RepairMaskMode = "bounds"
@@ -250,10 +420,21 @@ def repair_project_background(
     elif meta_mode in ("bounds", "alpha"):
         use_mask = meta_mode  # type: ignore[assignment]
 
+    do_beautify = project.meta.ai_beautify if ai_beautify is None else ai_beautify
+    erode = max(0, int(getattr(project.meta, "repair_mask_erode", 2)))
+    feather = float(getattr(project.meta, "repair_blend_feather", 8.0))
+    patch_mode = bool(getattr(project.meta, "repair_patch_mode", True))
+    strength = float(getattr(project.meta, "beautify_strength", 0.65))
+
     return repair_background(
         source_image,
         project.active_regions(),
         method=use_method,
         mask_mode=use_mask,
         dilate=6 if use_mask == "bounds" else 3,
+        erode=erode,
+        feather_sigma=feather,
+        patch_mode=patch_mode,
+        ai_beautify=do_beautify,
+        beautify_strength=strength,
     )

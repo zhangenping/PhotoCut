@@ -112,10 +112,22 @@ photocut export .\projects\ddz_lobby --repair-bg
 
 | 修复算法 | 说明 |
 |----------|------|
-| `opencv`（默认） | 速度快，适合小面积、渐变/纹理背景 |
-| `lama` | 需 `pip install simple-lama-inpainting`，大面积镂空效果更好 |
+| `hybrid`（默认） | OpenCV 快速填补 + LaMa 融合，推荐 |
+| `opencv` | 速度快，适合小面积、渐变背景 |
+| `lama` | 需 `pip install simple-lama-inpainting`，大面积效果更好 |
 
-> 一次切很多入口时，建议 **全部框选完再一次导出修复**，效果比逐个导出更好。
+**AI 美化**（默认开启）：修复后自动统一色调、匹配噪点、柔化接缝；OpenCV 模式下会尝试 LaMa 二次精修。
+
+```bash
+pip install "photocut[lama]"   # 或 pip install simple-lama-inpainting
+photocut export .\projects\ddz_lobby --repair-bg --inpaint hybrid
+photocut export .\projects\ddz_lobby --repair-bg --inpaint lama
+photocut export .\projects\ddz_lobby --repair-bg --no-beautify   # 关闭 AI 美化
+```
+
+GUI 工具栏可切换 **修复算法**、勾选 **AI 美化**；菜单 **工具 → AI 美化主界面背景** 可只重新生成背景（不必重导全部 icon）。
+
+> 一次切很多入口时，建议 **全部框选完再一次导出修复**，并尽量让每个选区贴紧 icon（避免整块过大），效果比逐个导出更好。
 
 ### 4. 命令行导出
 

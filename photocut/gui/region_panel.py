@@ -15,8 +15,10 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -52,7 +54,7 @@ class RegionPanel(QWidget):
 
         hint = QLabel(
             "1. 框选样本 → 2. 以样本分析 → 3. 勾选导出\n"
-            "Shift+D 复制 | Ctrl+Shift+方向键 对齐复制（覆盖目标格） | Ctrl+点击多选"
+            "Delete 删除 | F2 重命名 | 右侧三栏可拖拽分隔条调整高度"
         )
         hint.setWordWrap(True)
 
@@ -77,6 +79,7 @@ class RegionPanel(QWidget):
 
         self.name_edit = QLineEdit()
         self.name_edit.editingFinished.connect(self._emit_change)
+        self.name_edit.setToolTip("F2 快速重命名")
 
         self.subfolder_edit = QLineEdit()
         self.subfolder_edit.setPlaceholderText("留空则使用 module / tags")
@@ -135,7 +138,19 @@ class RegionPanel(QWidget):
         form.addRow("Padding", self.padding_spin)
         form.addRow("去背", self.matting_combo)
 
-        matting_group = QGroupBox("去背预览")
+        detail_group = QGroupBox("区域属性")
+        detail_group.setLayout(form)
+
+        self.delete_btn = QPushButton("删除选中区域")
+        self.delete_btn.setToolTip("删除当前选中的一个或多个区域（Delete）")
+        self.delete_btn.clicked.connect(self._on_delete)
+
+        detail_panel = QWidget()
+        detail_layout = QVBoxLayout(detail_panel)
+        detail_layout.setContentsMargins(0, 0, 0, 0)
+        detail_layout.addWidget(detail_group)
+        detail_layout.addWidget(self.delete_btn)
+
         matting_form = QFormLayout()
 
         self.chk_matting_preview = QCheckBox("开启预览（画布红色=将消除）")
@@ -157,7 +172,7 @@ class RegionPanel(QWidget):
         self.matting_mode_combo.currentIndexChanged.connect(self._on_matting_preview_changed)
 
         self.preview_thumb = QLabel("预览")
-        self.preview_thumb.setMinimumHeight(120)
+        self.preview_thumb.setMinimumHeight(100)
         self.preview_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_thumb.setStyleSheet(
             "QLabel { background: #1e1e1e; border: 1px solid #444; color: #888; }"
@@ -225,29 +240,53 @@ class RegionPanel(QWidget):
         matting_form.addRow("效果", self.preview_thumb)
         matting_form.addRow("", self.preview_info)
         matting_form.addRow("", self.btn_apply_matting)
+
+        matting_group = QGroupBox("去背预览")
         matting_group.setLayout(matting_form)
 
-        detail_group = QGroupBox("区域属性")
-        detail_group.setLayout(form)
+        matting_scroll = QScrollArea()
+        matting_scroll.setWidget(matting_group)
+        matting_scroll.setWidgetResizable(True)
+        matting_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
 
-        self.delete_btn = QPushButton("删除选中区域")
-        self.delete_btn.setToolTip("删除当前选中的一个或多个区域")
-        self.delete_btn.clicked.connect(self._on_delete)
+        matting_panel = QWidget()
+        matting_layout = QVBoxLayout(matting_panel)
+        matting_layout.setContentsMargins(0, 0, 0, 0)
+        matting_layout.addWidget(matting_scroll)
+
+        list_panel = QWidget()
+        list_layout = QVBoxLayout(list_panel)
+        list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.addWidget(QLabel("区域列表（勾选导出）"))
+        list_layout.addWidget(self.list_widget)
+
+        self.panel_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.panel_splitter.setChildrenCollapsible(False)
+        self.panel_splitter.addWidget(list_panel)
+        self.panel_splitter.addWidget(detail_panel)
+        self.panel_splitter.addWidget(matting_panel)
+        self.panel_splitter.setStretchFactor(0, 2)
+        self.panel_splitter.setStretchFactor(1, 2)
+        self.panel_splitter.setStretchFactor(2, 3)
+        self.panel_splitter.setSizes([220, 240, 320])
 
         layout = QVBoxLayout(self)
         layout.addWidget(hint)
         layout.addWidget(self.btn_open_folder)
         layout.addLayout(btn_row)
-        layout.addWidget(QLabel("区域列表（勾选导出）"))
-        layout.addWidget(self.list_widget, stretch=1)
-        layout.addWidget(matting_group)
-        layout.addWidget(detail_group)
-        layout.addWidget(self.delete_btn)
+        layout.addWidget(self.panel_splitter, stretch=1)
 
         self._set_detail_enabled(False)
         self._preview_active = False
         self._matting_edit_active = False
         self._set_matting_edit_controls_enabled(False)
+
+    def begin_rename(self) -> bool:
+        if not self._current_id or len(self._selected_ids) > 1:
+            return False
+        self.name_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.name_edit.selectAll()
+        return True
 
     def set_image_size(self, width: int, height: int) -> None:
         self._image_width = max(1, width)

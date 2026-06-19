@@ -197,10 +197,10 @@ def export_project(
             )
         )
 
-        method: InpaintMethod = "opencv"
-        if inpaint_method in ("opencv", "lama"):
+        method: InpaintMethod = "hybrid"
+        if inpaint_method in ("opencv", "lama", "hybrid"):
             method = inpaint_method
-        elif project.meta.inpaint_method in ("opencv", "lama"):
+        elif project.meta.inpaint_method in ("opencv", "lama", "hybrid"):
             method = project.meta.inpaint_method  # type: ignore[assignment]
 
         repaired, removal_mask = repair_project_background(
@@ -224,6 +224,9 @@ def export_project(
             "height": repaired.size[1],
             "inpaintMethod": method,
             "repairMaskMode": project.meta.repair_mask_mode,
+            "repairPatchMode": project.meta.repair_patch_mode,
+            "aiBeautify": project.meta.ai_beautify,
+            "beautifyStrength": project.meta.beautify_strength,
             "description": "主界面去除已切 icon 后的智能修复背景",
         }
 
