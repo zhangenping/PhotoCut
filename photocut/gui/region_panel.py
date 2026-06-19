@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QSplitter,
@@ -24,6 +25,43 @@ from PySide6.QtWidgets import (
 )
 
 from photocut.models.project import Bounds, Region
+
+
+class ScalablePreviewLabel(QLabel):
+    """去背效果预览，随容器大小缩放显示。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._source: QPixmap | None = None
+        self.setMinimumSize(80, 80)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setStyleSheet(
+            "QLabel { background: #1e1e1e; border: 1px solid #444; color: #888; }"
+        )
+
+    def set_preview_pixmap(self, pixmap: QPixmap | None) -> None:
+        self._source = pixmap if pixmap is not None and not pixmap.isNull() else None
+        self._rescale()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._rescale()
+
+    def _rescale(self) -> None:
+        if self._source is None:
+            if self.pixmap() is None or self.pixmap().isNull():
+                self.setText("预览")
+            return
+        w, h = max(1, self.width()), max(1, self.height())
+        self.setPixmap(
+            self._source.scaled(
+                w,
+                h,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
 
 
 class RegionPanel(QWidget):
@@ -54,7 +92,7 @@ class RegionPanel(QWidget):
 
         hint = QLabel(
             "1. 框选样本 → 2. 以样本分析 → 3. 勾选导出\n"
-            "Delete 删除 | F2 重命名 | 右侧三栏可拖拽分隔条调整高度"
+            "Delete 删除 | F2 重命名 | 右侧栏可拖拽分隔条调整高度，预览区可上下拖动"
         )
         hint.setWordWrap(True)
 
@@ -171,12 +209,7 @@ class RegionPanel(QWidget):
         self.matting_mode_combo.addItem("仅边框连通", "border")
         self.matting_mode_combo.currentIndexChanged.connect(self._on_matting_preview_changed)
 
-        self.preview_thumb = QLabel("预览")
-        self.preview_thumb.setMinimumHeight(100)
-        self.preview_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_thumb.setStyleSheet(
-            "QLabel { background: #1e1e1e; border: 1px solid #444; color: #888; }"
-        )
+        self.preview_thumb = ScalablePreviewLabel()
 
         self.preview_info = QLabel("选中区域后开启预览")
         self.preview_info.setWordWrap(True)
@@ -237,8 +270,6 @@ class RegionPanel(QWidget):
         matting_form.addRow("笔刷", self.brush_size_spin)
         matting_form.addRow("", self.matting_edit_hint)
         matting_form.addRow("", self.btn_reset_mask)
-        matting_form.addRow("效果", self.preview_thumb)
-        matting_form.addRow("", self.preview_info)
         matting_form.addRow("", self.btn_apply_matting)
 
         matting_group = QGroupBox("去背预览")
@@ -249,10 +280,25 @@ class RegionPanel(QWidget):
         matting_scroll.setWidgetResizable(True)
         matting_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
 
+        preview_panel = QWidget()
+        preview_layout = QVBoxLayout(preview_panel)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
+        preview_layout.addWidget(QLabel("效果预览（可拖动分隔条调整大小）"))
+        preview_layout.addWidget(self.preview_thumb, stretch=1)
+        preview_layout.addWidget(self.preview_info)
+
+        self.matting_preview_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.matting_preview_splitter.setChildrenCollapsible(False)
+        self.matting_preview_splitter.addWidget(matting_scroll)
+        self.matting_preview_splitter.addWidget(preview_panel)
+        self.matting_preview_splitter.setStretchFactor(0, 3)
+        self.matting_preview_splitter.setStretchFactor(1, 2)
+        self.matting_preview_splitter.setSizes([280, 160])
+
         matting_panel = QWidget()
         matting_layout = QVBoxLayout(matting_panel)
         matting_layout.setContentsMargins(0, 0, 0, 0)
-        matting_layout.addWidget(matting_scroll)
+        matting_layout.addWidget(self.matting_preview_splitter)
 
         list_panel = QWidget()
         list_layout = QVBoxLayout(list_panel)
@@ -516,17 +562,7 @@ class RegionPanel(QWidget):
         return self._preview_active
 
     def set_matting_preview_result(self, pixmap: QPixmap | None, info: str) -> None:
-        if pixmap is not None and not pixmap.isNull():
-            self.preview_thumb.setPixmap(
-                pixmap.scaled(
-                    self.preview_thumb.width(),
-                    self.preview_thumb.height(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
-        else:
-            self.preview_thumb.setText("预览")
+        self.preview_thumb.set_preview_pixmap(pixmap)
         self.preview_info.setText(info)
 
     def is_matting_edit_active(self) -> bool:
@@ -650,6 +686,6 @@ class RegionPanel(QWidget):
             self._matting_edit_active = False
             self._block_signals = False
             self._set_matting_edit_controls_enabled(False)
-            self.preview_thumb.setText("预览")
+            self.preview_thumb.set_preview_pixmap(None)
             self.preview_info.setText("选中区域后开启预览")
         self.delete_btn.setEnabled(enabled)
